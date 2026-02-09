@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>騎士巡邏 - 小寫標記與多策略版</title>
+    <style>
+        body {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            background-color: #2c3e50;
+            color: white;
+            font-family: 'Segoe UI', sans-serif;
+            margin-top: 10px;
+        }
+        .main-container {
+            display: flex;
+            gap: 20px;
+            align-items: flex-start;
+            margin-top: 10px;
+        }
+        #sidebar {
+            width: 260px;
+            background-color: #34495e;
+            padding: 15px;
+            border-radius: 8px;
+            box-shadow: 0 0 15px rgba(0,0,0,0.3);
+            max-height: 85vh;
+            overflow-y: auto;
+        }
+        .board-wrapper {
+            position: relative;
+            padding: 30px; 
+            background-color: #34495e;
+            border-radius: 8px;
+        }
+        canvas {
+            border: 2px solid #2c3e50;
+            background-color: #eee;
+            cursor: pointer;
+        }
+        .label {
+            position: absolute;
+            font-weight: bold;
+            color: #bdc3c7;
+            font-size: 14px;
+        }
+        .option-item {
+            padding: 10px;
+            margin: 8px 0;
+            background-color: #769656;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: 0.2s;
+            font-size: 14px;
+            border-left: 5px solid transparent;
+        }
+        .option-item:hover { background-color: #a3d160; transform: scale(1.02); }
+        .option-item.best { border-left: 5px solid #f1c40f; background-color: #e67e22; }
+        
+        .controls { margin: 10px 0; display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+        .sidebar-controls { display: flex; flex-direction: column; gap: 8px; margin-bottom: 15px; }
+        
+        button {
+            padding: 8px 12px;
+            font-size: 13px;
+            cursor: pointer;
+            background-color: #2980b9;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            transition: 0.2s;
+        }
+        button:hover { background-color: #3498db; }
+        button.reset { background-color: #c0392b; }
+        button.undo { background-color: #f39c12; }
+        button.auto-best { background-color: #27ae60; }
+        button.auto-mid { background-color: #d35400; }
+        button.auto-worst { background-color: #8e44ad; }
+        button.stop { background-color: #7f8c8d; }
+        button:disabled { background-color: #555 !important; cursor: not-allowed; opacity: 0.6; }
+        
+        #status { margin: 10px 0; font-weight: bold; font-size: 1.2em; color: #ecf0f1; }
+        h3 { margin-top: 0; color: #f1c40f; border-bottom: 1px solid #5d6d7e; padding-bottom: 5px; font-size: 1.1em; }
+    </style>
+</head>
+<body>
+
+    <h1>騎士巡邏：小寫座標系統</h1>
+    
+    <div class="controls">
+        <button onclick="changeSize(6)">6 x 6</button>
+        <button onclick="changeSize(8)">8 x 8</button>
+        <button onclick="changeSize(12)">12 x 12</button>
+    </div>
+
+    <div id="status">選擇棋盤大小後點擊起點</div>
+    
+    <div class="main-container">
+        <div id="sidebar">
+            <div class="sidebar-controls">
+                <button class="auto-best" id="btnAutoBest" onclick="startAutoRun('min')" disabled>自動 (最小出口)</button>
+                <button class="auto-mid" id="btnAutoMid" onclick="startAutoRun('mid')" disabled>自動 (中間值)</button>
+                <button class="auto-worst" id="btnAutoWorst" onclick="startAutoRun('max')" disabled>自動 (最大出口)</button>
+                <button class="stop" id="btnStop" onclick="stopAutoRun()" disabled>停止運行</button>
+            </div>
+            <h3>候選座標</h3>
+            <div id="optionsList">請先選擇起點...</div>
+        </div>
+        
+        <div style="display: flex; flex-direction: column; align-items: center;">
+            <div class="board-wrapper" id="boardWrapper">
+                <canvas id="chessBoard" width="560" height="560"></canvas>
+            </div>
+            <div class="controls" style="margin-top: 20px;">
+                <button class="undo" id="btnUndo" onclick="undo()">悔棋 (Undo)</button>
+                <button class="reset" id="btnReset" onclick="resetGame()">重置遊戲</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('chessBoard');
+        const ctx = canvas.getContext('2d');
+        const statusText = document.getElementById('status');
+        const optionsList = document.getElementById('optionsList');
+        const boardWrapper = document.getElementById('boardWrapper');
+        
+        const btns = {
+            best: document.getElementById('btnAutoBest'),
+            mid: document.getElementById('btnAutoMid'),
+            worst: document.getElementById('btnAutoWorst'),
+            stop: document.getElementById('btnStop'),
+            undo: document.getElementById('btnUndo'),
+            reset: document.getElementById('btnReset')
+        };
+        
+        let N = 8;
+        let tileSize = canvas.width / N;
+        const DX = [2, 1, -1, -2, -2, -1, 1, 2];
+        const DY = [1, 2, 2, 1, -1, -2, -2, -1];
+        
+        let board = [];
+        let path = [];
+        let isGameOver = false;
+        let currentChoices = [];
+        let autoTimer = null;
+
+        function toChessCoord(x, y) {
+            const col = String.fromCharCode(97 + x); // 改為小寫 a, b, c...
+            const row = N - y;
+            return col + row;
+        }
+
+        function createLabels() {
+            document.querySelectorAll('.label').forEach(el => el.remove());
+            for (let i = 0; i < N; i++) {
+                const label = document.createElement('div');
+                label.className = 'label';
+                label.innerText = N - i;
+                label.style.left = '10px';
+                label.style.top = (30 + i * tileSize + tileSize/2 - 7) + 'px';
+                boardWrapper.appendChild(label);
+            }
+            for (let i = 0; i < N; i++) {
+                const label = document.createElement('div');
+                label.className = 'label';
+                label.innerText = String.fromCharCode(97 + i); // 改為小寫 a, b, c...
+                label.style.bottom = '10px';
+                label.style.left = (30 + i * tileSize + tileSize/2 - 5) + 'px';
+                boardWrapper.appendChild(label);
+            }
+        }
+
+        function changeSize(size) {
+            N = size;
+            tileSize = canvas.width / N;
+            resetGame();
+        }
+
+        function drawBoard() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            for (let i = 0; i < N; i++) {
+                for (let j = 0; j < N; j++) {
+                    ctx.fillStyle = (i + j) % 2 === 0 ? '#eeeed2' : '#769656';
+                    ctx.fillRect(i * tileSize, j * tileSize, tileSize, tileSize);
+                    if (board[i][j] > 0) {
+                        ctx.fillStyle = "#2c3e50";
+                        ctx.font = `bold ${tileSize/3}px Arial`;
+                        ctx.textAlign = "center";
+                        ctx.textBaseline = "middle";
+                        ctx.fillText(board[i][j], i * tileSize + tileSize/2, j * tileSize + tileSize/2);
+                    }
+                }
+            }
+            if (path.length > 0) drawLines();
+        }
+
+        function drawLines() {
+            ctx.beginPath();
+            ctx.strokeStyle = "rgba(231, 76, 60, 0.6)";
+            ctx.lineWidth = 2;
+            for (let i = 0; i < path.length - 1; i++) {
+                ctx.moveTo(path[i][0] * tileSize + tileSize/2, path[i][1] * tileSize + tileSize/2);
+                ctx.lineTo(path[i+1][0] * tileSize + tileSize/2, path[i+1][1] * tileSize + tileSize/2);
+            }
+            ctx.stroke();
+        }
+
+        function isValid(x, y) {
+            return x >= 0 && x < N && y >= 0 && y < N && board[x][y] === 0;
+        }
+
+        function getDegree(x, y) {
+            let count = 0;
+            for (let i = 0; i < 8; i++) {
+                if (isValid(x + DX[i], y + DY[i])) count++;
+            }
+            return count;
+        }
+
+        function updateOptions() {
+            optionsList.innerHTML = "";
+            currentChoices = [];
+            if (isGameOver || path.length === 0) return;
+
+            const [currX, currY] = path[path.length - 1];
+            for (let i = 0; i < 8; i++) {
+                let nx = currX + DX[i], ny = currY + DY[i];
+                if (isValid(nx, ny)) {
+                    currentChoices.push({ x: nx, y: ny, deg: getDegree(nx, ny), id: toChessCoord(nx, ny) });
+                }
+            }
+
+            if (currentChoices.length === 0 && path.length < N * N) {
+                statusText.innerText = `🚨 失敗 (死亡步數: ${path.length})`;
+                isGameOver = true;
+                return;
+            }
+
+            const nonZeroChoices = currentChoices.filter(c => c.deg > 0);
+            let minDeg = (nonZeroChoices.length > 0) ? Math.min(...nonZeroChoices.map(c => c.deg)) : 0;
+
+            currentChoices.sort((a, b) => a.deg - b.deg).forEach(c => {
+                const isBest = (minDeg !== 0 && c.deg === minDeg);
+                const div = document.createElement('div');
+                div.className = `option-item ${isBest ? 'best' : ''}`;
+                div.innerHTML = `位置: <b>${c.id}</b> | 出口數: ${c.deg}`;
+                if(isBest) div.innerHTML += " ⭐";
+                div.onclick = () => { stopAutoRun(); moveKnight(c.x, c.y); };
+                optionsList.appendChild(div);
+
+                ctx.beginPath();
+                ctx.arc(c.x * tileSize + tileSize/2, c.y * tileSize + tileSize/2, tileSize/4.5, 0, Math.PI * 2);
+                ctx.fillStyle = isBest ? "rgba(230, 126, 34, 0.7)" : "rgba(52, 152, 219, 0.6)";
+                ctx.fill();
+            });
+
+            btns.best.disabled = btns.mid.disabled = btns.worst.disabled = (currentChoices.length === 0);
+        }
+
+        function moveKnight(x, y) {
+            board[x][y] = path.length + 1;
+            path.push([x, y]);
+            drawBoard();
+            if (path.length === N * N) {
+                statusText.innerText = "🏆 成功完成巡邏！";
+                isGameOver = true;
+                stopAutoRun();
+            } else {
+                statusText.innerText = `位置: ${toChessCoord(x,y)} | 步數: ${path.length} / ${N * N}`;
+                updateOptions();
+            }
+        }
+
+        function startAutoRun(strategy) {
+            btns.stop.disabled = false;
+            btns.best.disabled = btns.mid.disabled = btns.worst.disabled = true;
+            btns.undo.disabled = true;
+
+            const step = () => {
+                if (isGameOver || currentChoices.length === 0) {
+                    stopAutoRun();
+                    return;
+                }
+
+                let target;
+                if (strategy === 'min') {
+                    const nonZero = currentChoices.filter(c => c.deg > 0);
+                    const pool = nonZero.length > 0 ? nonZero : currentChoices;
+                    const minVal = Math.min(...pool.map(c => c.deg));
+                    const bests = pool.filter(c => c.deg === minVal);
+                    target = bests[Math.floor(Math.random() * bests.length)];
+                } else if (strategy === 'max') {
+                    const maxVal = Math.max(...currentChoices.map(c => c.deg));
+                    const worsts = currentChoices.filter(c => c.deg === maxVal);
+                    target = worsts[Math.floor(Math.random() * worsts.length)];
+                } else {
+                    const degs = currentChoices.map(c => c.deg).sort((a,b) => a-b);
+                    const midDeg = degs[Math.floor(degs.length / 2)];
+                    const mids = currentChoices.filter(c => c.deg === midDeg);
+                    target = mids[Math.floor(Math.random() * mids.length)];
+                }
+
+                moveKnight(target.x, target.y);
+                autoTimer = setTimeout(step, 150); 
+            };
+            step();
+        }
+
+        function stopAutoRun() {
+            clearTimeout(autoTimer);
+            btns.stop.disabled = true;
+            btns.undo.disabled = false;
+            updateOptions();
+        }
+
+        function undo() {
+            if (path.length === 0) return;
+            const [lx, ly] = path.pop();
+            board[lx][ly] = 0;
+            isGameOver = false;
+            drawBoard();
+            updateOptions();
+            statusText.innerText = path.length > 0 ? `步數: ${path.length} / ${N*N}` : "請選起點";
+        }
+
+        function resetGame() {
+            stopAutoRun();
+            board = Array.from({ length: N }, () => Array(N).fill(0));
+            path = [];
+            isGameOver = false;
+            createLabels();
+            drawBoard();
+            statusText.innerText = `請選擇 ${N}x${N} 起點`;
+            optionsList.innerHTML = "等待選擇起點...";
+            btns.best.disabled = btns.mid.disabled = btns.worst.disabled = true;
+        }
+
+        canvas.addEventListener('mousedown', (e) => {
+            if (btns.stop.disabled === false || isGameOver) return; 
+            const rect = canvas.getBoundingClientRect();
+            const x = Math.floor((e.clientX - rect.left) / tileSize);
+            const y = Math.floor((e.clientY - rect.top) / tileSize);
+            if (path.length === 0) moveKnight(x, y);
+            else if (currentChoices.some(c => c.x === x && c.y === y)) moveKnight(x, y);
+        });
+
+        resetGame();
+    </script>
+</body>
+</html>
